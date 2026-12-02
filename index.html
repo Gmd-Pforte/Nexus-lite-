@@ -261,8 +261,8 @@ function updateSecondaryVisibility(){
    const hasShift=select.value!=='empty';
    const cell=select.closest('td');
    cell.classList.toggle('lower-concealed',!doubleDay&&!hasShift);
-   // Nur intakte Nachtpaare sperren; verwaiste Nachtschichten lassen sich direkt löschen.
-   select.disabled=select.value==='nightshort'&&monthValue(day,Number(select.dataset.person),'main')==='evening';
+   // Auch automatisch geteilte Nachtschichten dürfen manuell gelöscht werden.
+   select.disabled=false;
   });
  });
 }
