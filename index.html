@@ -113,10 +113,10 @@ body:not(.pin-ok) .app{display:none!important}.pin-gate{width:min(92%,420px);mar
 <script>
 const PIN_EDGE='https://bmdhsvfppwtwsfokihzu.supabase.co/functions/v1/nexus-lite-gateway',PIN_SESSION_KEY='nexus-lite-pin-session-v1';let pinToken=null,pinExpiry=0,saveQueue=Promise.resolve();
 async function pinRequest(action,data={},pin){const payload={action,data};if(action==='login')payload.pin=pin;else payload.token=pinToken;const response=await fetch(PIN_EDGE,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload),cache:'no-store'});const result=await response.json().catch(()=>({error:'Server nicht erreichbar'}));if(!response.ok||result.error)throw Error(result.error||'Serverfehler '+response.status);return result}
-function pinStatus(s){document.getElementById('pinError').textContent=s}const pendingWrites=new Map();let syncInFlight=0;let syncFailed=false;
+function pinStatus(s){document.getElementById('pinError').textContent=s}const pendingWrites=new Map();let syncInFlight=0;let syncFailed=false;let editRevision=0;
 function writeKey(action,data){return action==='save_shift'?action+':'+data.position+':'+data.day+':'+data.slot:action+':'+data.position}
 function syncLabel(message){document.getElementById('pinSync').textContent=message}
-function queueSave(action,data){const key=writeKey(action,data),job={action,data};pendingWrites.set(key,job);syncInFlight++;syncLabel('⟳ Speichere Änderungen …');saveQueue=saveQueue.catch(()=>{}).then(async()=>{if(pendingWrites.get(key)!==job)return;await pinRequest(action,data);if(pendingWrites.get(key)===job)pendingWrites.delete(key)}).catch(e=>{syncFailed=true;syncLabel('⚠ Nicht gespeichert: '+e.message)}).finally(()=>{syncInFlight--;if(!syncInFlight&&!pendingWrites.size){syncFailed=false;syncLabel('✓ Gespeichert')}});return saveQueue}
+function queueSave(action,data){editRevision++;const key=writeKey(action,data),job={action,data};pendingWrites.set(key,job);syncInFlight++;syncLabel('⟳ Speichere Änderungen …');saveQueue=saveQueue.catch(()=>{}).then(async()=>{if(pendingWrites.get(key)!==job)return;const ack=await pinRequest(action,data);if(ack.ok!==true)throw Error('Server hat Speicherung nicht bestätigt.');if(pendingWrites.get(key)===job)pendingWrites.delete(key)}).catch(e=>{syncFailed=true;syncLabel('⚠ Nicht gespeichert: '+e.message)}).finally(()=>{syncInFlight--;if(!syncInFlight&&!pendingWrites.size){syncFailed=false;syncLabel('✓ Gespeichert')}});return saveQueue}
 function persistShiftPair(date,i){if(!pinToken){syncLabel('⚠ Nicht angemeldet – Änderung nur lokal');return}for(const slot of ['main','extra'])queueSave('save_shift',{position:Number(i),day:dateKey(date),slot,kind:monthValue(date,i,slot)})}
 async function flushWrites(){await saveQueue;if(pendingWrites.size){const jobs=[...pendingWrites.values()];for(const j of jobs)queueSave(j.action,j.data);await saveQueue}if(pendingWrites.size)throw Error('Änderungen noch nicht gespeichert. Aktualisierung abgebrochen, damit nichts verloren geht.')}
 
@@ -141,7 +141,7 @@ render();
 // Einmalige Korrektur auch für Browser, die die alte Voreinstellung 0 gespeichert haben.
 // Frühere Einmal-Korrektur deaktiviert: Sichtbarkeit wird jetzt in Einstellungen gespeichert.
 const refreshButton=document.createElement('button');refreshButton.type='button';refreshButton.textContent='↻ Daten aktualisieren';refreshButton.title='Namen und Schichten erneut aus Supabase laden';document.querySelector('.intro .buttons').prepend(refreshButton);
-refreshButton.onclick=async()=>{if(!pinToken){alert('Bitte zuerst den gemeinsamen PIN eingeben.');return}refreshButton.disabled=true;refreshButton.textContent='Lade Daten …';try{await flushWrites();const result=await pinRequest('load');if(pendingWrites.size||syncInFlight)throw Error('Neue Änderungen werden gespeichert. Bitte erneut aktualisieren.');applyRemote(result);document.getElementById('pinSync').textContent='✓ Daten aktualisiert'}catch(e){document.getElementById('pinSync').textContent='⚠ '+e.message}finally{refreshButton.disabled=false;refreshButton.textContent='↻ Daten aktualisieren'}};
+refreshButton.onclick=async()=>{if(!pinToken){alert('Bitte zuerst den gemeinsamen PIN eingeben.');return}refreshButton.disabled=true;refreshButton.textContent='Lade Daten …';try{await flushWrites();const revision=editRevision;const result=await pinRequest('load');if(revision!==editRevision||pendingWrites.size||syncInFlight)throw Error('Neue Änderungen werden gespeichert. Bitte erneut aktualisieren.');applyRemote(result);document.getElementById('pinSync').textContent='✓ Daten aktualisiert'}catch(e){document.getElementById('pinSync').textContent='⚠ '+e.message}finally{refreshButton.disabled=false;refreshButton.textContent='↻ Daten aktualisieren'}};
 </script>
 <style>
 /* Ein Name genügt – keine zweite Mitarbeiter-Nummer unter dem echten Namen. */
@@ -410,4 +410,22 @@ applyVisibility=function(){
 const beforeSettingsRender=render;
 render=function(){beforeSettingsRender();applyVisibility();if(!settingsPanel.hidden)updateNexusEmployeeList()};
 render();
+// Einheitlicher, delegierter Änderungsweg für alle Planfelder, unabhängig von früheren Render-Handlern.
+document.addEventListener('change',function(e){
+ const el=e.target;if(!el.matches('#roster select.shift, #monthCards select.shift, .staff-month select.shift'))return;
+ if(!pinToken)return;
+ e.stopImmediatePropagation();
+ const i=Number(el.dataset.person),day=Number(el.dataset.day),row=el.dataset.row,choice=el.value,m=currentMonth(),date=new Date(m.getFullYear(),m.getMonth(),day+1);
+ if(!Number.isInteger(i)||i<0||i>9||!Number.isInteger(day)||day<0||date.getMonth()!==m.getMonth()||!['main','extra'].includes(row)||!kinds.some(k=>k.id===choice))return;
+ const beforeMain=monthValue(date,i,'main'),beforeExtra=monthValue(date,i,'extra');
+ if(choice==='nightlong'&&!specialDay(date)){
+  const other=row==='main'?beforeExtra:beforeMain;
+  if(other!=='empty'&&other!=='free'&&!(beforeMain==='evening'&&beforeExtra==='nightshort')&&!confirm('Andere Besetzungszeile für die Nachtaufteilung überschreiben?')){render();return}
+  setMonthValue(date,i,'main','evening');setMonthValue(date,i,'extra','nightshort');
+ }else{
+  if(row==='main'&&beforeExtra==='nightshort'&&choice!=='evening')setMonthValue(date,i,'extra','empty');
+  setMonthValue(date,i,row,choice);
+ }
+ save();persistShiftPair(date,i);render();
+},true);
 </script></body></html>
